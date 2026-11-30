@@ -13,13 +13,13 @@ if TYPE_CHECKING:
 
 
 def solution_errors(solution: fem.Function, exact_solution) -> dict[str, float]:
-    from multiscale.fem_utils import error_norm
+    import ufl
+    from multiscale.fem_utils import error_norms
 
-    return {
-        "l2_error": error_norm(solution, exact_solution, "L2"),
-        "h1_error": error_norm(solution, exact_solution, "H1"),
-        "h1_semi_error": error_norm(solution, exact_solution, "H1-semi"),
-    }
+    dx = ufl.dx(domain=solution.function_space.mesh,
+                metadata={"quadrature_degree": 12})
+    return {f"{name}_error": value for name, value in
+            error_norms((solution - exact_solution,), dx).items()}
 
 
 def _facet_l2_squared(points, values) -> float:
@@ -37,27 +37,41 @@ def _facet_l2_squared(points, values) -> float:
 def interface_jumps(method, solution) -> dict[str, float]:
     """Collective, unweighted jumps on internal coarse facets only.
 
-    Every rank holds the same COMM_SELF mesh; patch data are gathered to rank 0.
+    Every rank holds the same COMM_SELF mesh; rank 0 receives patch data one
+    rank at a time, avoiding a gathered copy of every rank's arrays.
     P1 traces are integrated exactly on the fine facets subdividing coarse facets.
     """
-    local_correctors = {
-        cell: (data.fine_dofs, data.corrector_values)
-        for cell, data in method.cell_basis_data.items()
-    }
-    rank_data = method.comm.gather(local_correctors, root=0)
-    if method.comm.rank != 0:
-        return {}
     domain, V = method.fine_mesh, method.V_multiscale
+    count = V.dofmap.index_map.size_local
+    if method.comm.rank != 0:
+        method.comm.send(method.cell_basis_data, dest=0)
+        return {}
+    correctors = np.empty((count, domain.geometry.dim), dtype=solution.x.array.dtype)
+    coverage = np.zeros(count, dtype=np.int32)
+
+    def add_cells(cells):
+        for data in cells.values():
+            correctors[data.fine_dofs] = data.corrector_values
+            coverage[data.fine_dofs] += 1
+
+    merge_error = None
+    for rank in range(method.comm.size):
+        cells = method.cell_basis_data if rank == 0 else method.comm.recv(source=rank)
+        if merge_error is None:
+            try:
+                add_cells(cells)
+            except (ValueError, IndexError) as error:
+                # Receive remaining ranks before reporting malformed data.
+                merge_error = error
+    if merge_error is not None:
+        raise ValueError("Invalid per-cell corrector data") from merge_error
+    if not np.all(coverage == 1):
+        raise ValueError("Every fine DG dof must have exactly one coarse-cell corrector")
     tdim = domain.topology.dim
     parent = np.full(domain.topology.index_map(tdim).size_local, -1, dtype=np.int32)
     parent[method.coarse_to_fine_meshtag.indices] = method.coarse_to_fine_meshtag.values
     if np.any(parent < 0):
         raise ValueError("Every fine cell must have a coarse parent")
-    count = V.dofmap.index_map.size_local
-    correctors = np.empty((count, domain.geometry.dim), dtype=solution.x.array.dtype)
-    for data in rank_data:
-        for fine_dofs, values in data.values():
-            correctors[fine_dofs] = values
     coordinates = V.tabulate_dof_coordinates()
     domain.topology.create_connectivity(tdim - 1, tdim)
     connectivity = domain.topology.connectivity(tdim - 1, tdim)
@@ -91,7 +105,7 @@ class CorrectorError:
         self.seconds = 0.0
 
     def __call__(self, patch_mesh, coarse_cell_patch_cells, correctors) -> None:
-        from dolfinx import fem, mesh
+        from dolfinx import mesh
         import ufl
 
         started = perf_counter()
@@ -106,21 +120,19 @@ class CorrectorError:
         references = self.problem.periodic_cell_correctors(patch_mesh)
         if len(references) != len(correctors):
             raise ValueError("Reference correctors and computed correctors differ in count")
-        for computed, reference in zip(correctors, references):
-            difference = computed - reference
-            self.l2_squared += float(np.real(fem.assemble_scalar(
-                fem.form(ufl.inner(difference, difference) * dx_K)
-            )))
-            self.h1_semi_squared += float(np.real(fem.assemble_scalar(
-                fem.form(ufl.inner(ufl.grad(difference), ufl.grad(difference)) * dx_K)
-            )))
+        from multiscale.fem_utils import squared_error_components
+
+        l2_squared, h1_semi_squared = squared_error_components(
+            (computed - reference for computed, reference in zip(correctors, references)),
+            dx_K,
+        )
+        self.l2_squared += l2_squared
+        self.h1_semi_squared += h1_semi_squared
         self.seconds += perf_counter() - started
 
     def results(self) -> dict[str, float]:
-        l2 = math.sqrt(max(0.0, self.l2_squared))
-        semi = math.sqrt(max(0.0, self.h1_semi_squared))
-        return {
-            "corrector_l2_error": l2,
-            "corrector_h1_error": math.hypot(l2, semi),
-            "corrector_h1_semi_error": semi,
-        }
+        from multiscale.fem_utils import norms_from_squared_components
+
+        return {f"corrector_{name}_error": value for name, value in
+                norms_from_squared_components(self.l2_squared,
+                                              self.h1_semi_squared).items()}

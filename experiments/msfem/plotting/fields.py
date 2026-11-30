@@ -132,8 +132,10 @@ def solve_fields(settings, output):
 
 def _save(fig, output, name):
     path = output / f"{name}.png"
-    fig.savefig(path, dpi=180, facecolor="white")
-    plt.close(fig)
+    try:
+        fig.savefig(path, dpi=180, facecolor="white")
+    finally:
+        plt.close(fig)
     print(path, flush=True)
 
 

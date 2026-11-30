@@ -1,5 +1,8 @@
+from contextlib import ExitStack
+
 from dolfinx import fem
-from dolfinx.fem.petsc import LinearProblem
+from dolfinx.fem import petsc as fem_petsc
+from petsc4py import PETSc
 import ufl
 
 from multiscale.fem_utils import zero_dirichlet_bc
@@ -18,25 +21,44 @@ class EllipticCorrectors(LocalCorrectors):
         lhs = ufl.inner(A * ufl.grad(uj), ufl.grad(v)) * dx
         zero_bc = zero_dirichlet_bc(V)
 
-        petsc_options = {"ksp_type": "preonly", "pc_type": "lu",
-                         "ksp_error_if_not_converged": True}
+        petsc_options = {"ksp_type": "preonly", "pc_type": "lu"}
         petsc_options.update(self.solver_parameters)
 
-        correctors = []
-        for j in range(self.gdim):
-            ej = ufl.as_vector([int(i == j) for i in range(self.gdim)])
-            rhs = -ufl.inner(A * ej, ufl.grad(v)) * dx
-            problem = LinearProblem(
-                lhs,
-                rhs,
-                bcs=[zero_bc],
-                petsc_options_prefix="local_corrector_problem_",
-                petsc_options=petsc_options,
-            )
+        with ExitStack() as resources:
+            matrix = fem_petsc.assemble_matrix(fem.form(lhs), bcs=[zero_bc])
+            resources.callback(matrix.destroy)
+            matrix.assemble()
+            solver = PETSc.KSP().create(matrix.comm)
+            resources.callback(solver.destroy)
+            solver.setOperators(matrix)
+            solver.setOptionsPrefix("local_corrector_problem_")
+            options = PETSc.Options()
+            inserted = []
             try:
-                uj = problem.solve()
+                for key, value in petsc_options.items():
+                    if key == "ksp_error_if_not_converged":
+                        continue
+                    options[f"{solver.getOptionsPrefix()}{key}"] = value
+                    inserted.append(key)
+                solver.setFromOptions()
             finally:
-                # LinearProblem owns its PETSc objects and releases them on deletion.
-                del problem
-            correctors.append(uj)
-        return correctors
+                for key in inserted:
+                    del options[f"{solver.getOptionsPrefix()}{key}"]
+            solver.setErrorIfNotConverged(True)
+
+            correctors = []
+            for j in range(self.gdim):
+                ej = ufl.as_vector([int(i == j) for i in range(self.gdim)])
+                rhs_form = fem.form(-ufl.inner(A * ej, ufl.grad(v)) * dx)
+                rhs = fem_petsc.assemble_vector(rhs_form)
+                try:
+                    rhs.ghostUpdate(addv=PETSc.InsertMode.ADD_VALUES,
+                                    mode=PETSc.ScatterMode.REVERSE)
+                    fem_petsc.set_bc(rhs, [zero_bc])
+                    corrector = fem.Function(V)
+                    solver.solve(rhs, corrector.x.petsc_vec)
+                    corrector.x.scatter_forward()
+                    correctors.append(corrector)
+                finally:
+                    rhs.destroy()
+            return correctors

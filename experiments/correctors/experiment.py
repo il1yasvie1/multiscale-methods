@@ -69,6 +69,9 @@ def run_config(config_path: str | Path) -> Path:
             config = load_config(config_path)
             runs = expand_runs(config)
             csv_path = prepare_experiment(config)
+            grouped_solver_options = solver_parameters(config)
+            table = load_results(csv_path)
+            completed = completed_run_ids(table)
             setup_error = None
         except Exception as error:
             setup_error = f"{type(error).__name__}: {error}"
@@ -84,10 +87,12 @@ def run_config(config_path: str | Path) -> Path:
     runs = comm.bcast(runs, root=0)
     csv_path = comm.bcast(csv_path, root=0)
     grouped_solver_options = comm.bcast(
-        solver_parameters(config) if comm.rank == 0 else None, root=0
-    )
-    table = load_results(csv_path) if comm.rank == 0 else None
-    completed = comm.bcast(completed_run_ids(table) if comm.rank == 0 else None, root=0)
+        grouped_solver_options if comm.rank == 0 else None, root=0)
+    completed = comm.bcast(completed if comm.rank == 0 else None, root=0)
+    if comm.rank == 0:
+        skipped = sum(params["run_id"] in completed for params in runs)
+        print(f"Corrector runs: {skipped}/{len(runs)} already completed; "
+              f"{len(runs) - skipped} remaining", flush=True)
     failures = 0
     for params in runs:
         if params["run_id"] in completed:
@@ -102,14 +107,21 @@ def run_config(config_path: str | Path) -> Path:
             local_error = traceback.format_exc()
             values = {}
         errors = comm.allgather(local_error)
+        write_error = None
         if comm.rank == 0:
-            row = {**params, "status": "failed" if any(errors) else "completed",
-                   "error_message": "\n".join(error for error in errors if error)}
-            failures += bool(any(errors))
-            if not any(errors):
-                row.update(values)
-            table = save_result(csv_path, table, row)
-            print(f"  {row['status']}", flush=True)
+            try:
+                row = {**params, "status": "failed" if any(errors) else "completed",
+                       "error_message": "\n".join(error for error in errors if error)}
+                failures += bool(any(errors))
+                if not any(errors):
+                    row.update(values)
+                table = save_result(csv_path, table, row)
+                print(f"  {row['status']}", flush=True)
+            except Exception as error:
+                write_error = f"{type(error).__name__}: {error}"
+        write_error = comm.bcast(write_error, root=0)
+        if write_error:
+            raise RuntimeError("Corrector result write failed: " + write_error)
     failures = comm.bcast(failures if comm.rank == 0 else None, root=0)
     if failures:
         raise RuntimeError(f"{failures} corrector runs failed; see {csv_path}")

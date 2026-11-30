@@ -24,8 +24,10 @@ multiscale/             Installable library
   problems/            Existing elliptic problem data
 experiments/msfem/      Batch runs, diagnostics, and plotting
 experiments/correctors/ Whole-domain corrector experiments
+experiments/local-correctors/ Fixed-core square-patch corrector experiments
 configs/msfem/          MsFEM experiment YAML files
 configs/correctors/     Corrector experiment YAML files
+configs/local-correctors/ Local corrector experiment YAML files
 results/                Generated runs and figures, grouped by experiment (ignored by Git)
 tests/                  Correctness checks
 docs/msfem/             MsFEM mathematical notes and figures
@@ -81,10 +83,14 @@ separate `initial` and `step` KSP option mappings; modified correctors use
 python run_experiment.py configs/msfem/periodic-128.yaml
 mpiexec -n 2 python run_experiment.py configs/msfem/smoke-test.yaml
 python run_experiment.py configs/correctors/periodic-corrector-default-t.yaml
+python run_experiment.py configs/local-correctors/smoke-test.yaml
 
 # Redraw experiment plots
 python run_experiment.py plot configs/msfem/periodic-128.yaml
 python run_experiment.py plot configs/correctors/periodic-corrector-default-t.yaml
+
+# Resume a corrector experiment from its saved completed runs
+python run_experiment.py update configs/correctors/default-t.yaml
 
 # Generate field plots / redraw saved fields
 python -m experiments.msfem.plotting.fields

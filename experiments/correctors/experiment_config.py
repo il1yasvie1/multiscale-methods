@@ -18,6 +18,10 @@ from experiments.solver_config import solver_parameters as _solver_parameters
 KINDS = ("elliptic", "parabolic", "modified")
 ALPHA = 1 / (16 * math.pi**2)
 BETA = 1 / (4 * math.pi**2)
+# Periodic-cell spectral gap for this coefficient, estimated on the h=1/16
+# finite-difference cell grid in balanced_Tf_note.pdf.
+BALANCED_LAMBDA0 = 0.440
+BALANCED_KAPPA = 1 / (8 * math.pi**2)
 
 
 def _linspace(spec: dict, label: str) -> list[float]:
@@ -62,15 +66,23 @@ def load_config(path: str | Path) -> dict:
     time = config.get("T")
     if time is None:
         if any(kind != "elliptic" for kind in kinds):
-            raise ValueError("T needs a linspace or default_setting: true")
+            raise ValueError("T needs a linspace, default_setting, or balanced_setting")
     else:
-        if not isinstance(time, dict) or not time.get("default_setting", False) and not {"start", "stop", "num"} <= time.keys():
-            raise ValueError("T needs a linspace or default_setting: true")
+        if not isinstance(time, dict):
+            raise ValueError("T must be a mapping")
+        for setting in ("default_setting", "balanced_setting"):
+            if setting in time and type(time[setting]) is not bool:
+                raise ValueError(f"T.{setting} must be a boolean")
+        if (not time.get("default_setting", False)
+                and not time.get("balanced_setting", False)
+                and not {"start", "stop", "num"} <= time.keys()):
+            raise ValueError("T needs a linspace, default_setting, or balanced_setting")
         if {"start", "stop", "num"} <= time.keys():
             _linspace(time, "T")
-        if (time.get("default_setting", False) and delta == 0
+        if ((time.get("default_setting", False) or time.get("balanced_setting", False))
+                and delta == 0
                 and any(kind != "elliptic" for kind in kinds)):
-            raise ValueError("default T is zero when delta = 0")
+            raise ValueError("Selected T setting is zero when delta = 0")
     if "parabolic" in kinds:
         max_dt = config.get("parabolic_settings", {}).get("max_time_step")
         if not isinstance(max_dt, (int, float)) or not math.isfinite(max_dt) or max_dt <= 0:
@@ -91,6 +103,12 @@ def core_size(R: float, delta: float) -> float:
 def default_time(R: float, delta: float) -> float:
     L = core_size(R, delta)
     return (R - L) / (2 * math.pi * math.sqrt(ALPHA * BETA))
+
+
+def balanced_time(R: float, delta: float) -> float:
+    """Balance periodic time decay against boundary diffusion for epsilon=1."""
+    buffer = (R - core_size(R, delta)) / 2
+    return buffer / math.sqrt(4 * BALANCED_KAPPA * BALANCED_LAMBDA0)
 
 
 def mesh_intervals(R: float, points_per_unit: int, delta: float) -> int:
@@ -125,13 +143,24 @@ def expand_runs(config: dict) -> list[dict]:
         L = core_size(R, delta)
         n = mesh_intervals(R, ppu, delta)
         T_default = default_time(R, delta) if has_timed_method else None
+        T_balanced = (balanced_time(R, delta)
+                      if has_timed_method and time_spec.get("balanced_setting", False)
+                      else None)
         times = [(T, "grid") for T in grid_times]
-        if has_timed_method and time_spec.get("default_setting", False):
-            match = next((i for i, (T, _) in enumerate(times) if math.isclose(T, T_default, rel_tol=1e-12)), None)
+
+        def add_setting(T: float, source: str) -> None:
+            match = next((i for i, (existing, _) in enumerate(times)
+                          if math.isclose(existing, T, rel_tol=1e-12)), None)
             if match is None:
-                times.append((T_default, "default"))
+                times.append((T, source))
             else:
-                times[match] = (times[match][0], "grid_default")
+                existing, previous_source = times[match]
+                times[match] = (existing, f"{previous_source}_{source}")
+
+        if has_timed_method and time_spec.get("default_setting", False):
+            add_setting(T_default, "default")
+        if T_balanced is not None:
+            add_setting(T_balanced, "balanced")
         for kind in kinds:
             method_times = [(None, "none")] if kind == "elliptic" else times
             for T, time_source in method_times:
@@ -143,6 +172,8 @@ def expand_runs(config: dict) -> list[dict]:
                     time_source=time_source, num_time_steps=Nt,
                     time_step=None if Nt is None else T / Nt,
                 )
+                if T_balanced is not None:
+                    params["T_balanced"] = T_balanced
                 if kind == "modified":
                     params["mass_lumped"] = grouped_options.get("modified", {}).get("mass_lumped", True)
                 encoded = json.dumps(params, sort_keys=True, separators=(",", ":"))

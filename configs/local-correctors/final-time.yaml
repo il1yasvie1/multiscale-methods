@@ -1,0 +1,32 @@
+# HPC sweep. Log-grid start/stop are exponents; generated T values are physical times.
+experiment: local-correctors
+
+problem:
+  name: periodic
+  epsilon: 0.03125 # 1/32
+
+mesh:
+  N_H: [2, 4, 8, 16]
+  N_h: [512]
+
+delta: [0, 0.25, 0.5, 0.75, 1.0, 1.5, 2, 3]
+corrector_kind: [elliptic, modified]
+
+final_time:
+  spacing: log
+  base: 2
+  start: -11
+  stop: -1
+  num: 21
+
+solver_parameters:
+  elliptic:
+    ksp_type: cg
+    pc_type: gamg
+    ksp_view: true
+    ksp_monitor: true
+  modified:
+    mass_lumped: true
+    mfn:
+      type: krylov
+      tol: 1.0e-12

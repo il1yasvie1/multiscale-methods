@@ -12,7 +12,16 @@ Run or resume the default-time sweep, then redraw it without solving:
 
 ```sh
 python run_experiment.py configs/correctors/default-t.yaml
+python run_experiment.py update configs/correctors/default-t.yaml
 python run_experiment.py plot configs/correctors/default-t.yaml
+```
+
+Run the balanced-time sweep in its own result directory:
+
+```sh
+python run_experiment.py configs/correctors/balanced-t.yaml
+python run_experiment.py update configs/correctors/balanced-t.yaml
+python run_experiment.py plot configs/correctors/balanced-t.yaml
 ```
 
 The elliptic-only sweep is:
@@ -24,6 +33,12 @@ python run_experiment.py configs/correctors/only-elliptic.yaml
 Runs are saved in
 `results/correctors/<experiment_name>/runs.csv`, alongside a configuration
 snapshot and figures. Completed runs are skipped on restart.
+`update` reads the existing `runs.csv`, skips rows marked `completed` with all
+required metrics, retries failed or unfinished runs, and writes each result
+before starting the next run. It uses the same YAML and result directory as the
+initial run. If the YAML's numerical experiment settings have changed, start a
+new experiment name instead of mixing the results. After all runs finish,
+`update` redraws the figures; if only plotting was interrupted, use `plot`.
 
 ## Config interpretation
 
@@ -36,10 +51,26 @@ writes to `results/correctors/default-t/`.
 ordinary `R` plots without a time label. With `T: {default_setting: true}` only,
 each `R` gets one time. For this coefficient,
 `T = (R-L)/(2*pi*sqrt(alpha*beta)) = 8*pi*delta*R/(1 + 2*delta)`; at
-`delta = 0.25`, this reduces to `4*pi*R/3`. If `T` also has `start`, `stop`,
-and `num`, its Cartesian product
-with the `R` grid is run, and the default time for each `R` is added. The
-elliptic corrector is solved only once per `R`. Parabolic steps use
+`delta = 0.25`, this reduces to `4*pi*R/3`.
+
+With `T: {balanced_setting: true}`, each `R` gets the heuristic balanced time
+
+`T = b/sqrt(4*kappa*lambda_0)`, `b = (R-L)/2 = delta*L`,
+
+because this experiment fixes the coefficient period `epsilon = 1`. Here
+`kappa = lambda_min(A^0) = 1/(8*pi^2)` and `lambda_0 = 0.440` is the approximate
+periodic-cell spectral gap reported for this same coefficient on a cell grid
+with `h = 1/16`. Thus `T` is about `6.70*b`, or `1.12*R` at `delta = 0.25`.
+The estimate balances `exp(-lambda_0*T)` against
+`exp(-b^2/(4*kappa*T))`; it is not a proven optimum, and the gap is not
+recomputed at each experiment mesh resolution.
+
+`default_setting`, `balanced_setting`, and a `T` grid may be combined. If `T`
+also has `start`, `stop`, and `num`, its Cartesian product with the `R` grid is
+run, and each selected setting adds one time per `R` unless it matches a grid
+time. Matching times are solved once and retain both source labels. Balanced
+runs record `T_balanced` and a `time_source` containing `balanced` in the CSV.
+The elliptic corrector is solved only once per `R`. Parabolic steps use
 `num_time_steps = ceil(T/max_time_step)`; modified correctors do not use time
 steps.
 
@@ -62,7 +93,8 @@ For every corrector method, the CSV records the uniform average of
 to the exact homogenized tensor `I/(8*pi**2)`. Rows carry
 `upscaling_domain: K_L`, so older full-box averages are recomputed on resume.
 The `R_upscaling_error_*.png` log-log plot compares the elliptic, parabolic,
-and modified methods at the default time with an `O(R^-1)` guide. The R
+and modified methods at the default time with an `O(R^-1)` guide. Balanced
+runs use `R_balanced_upscaling_error_*.png` instead. The corresponding R
 overview adds this plot as a fourth panel. The elliptic method uses the existing
 zero Dirichlet corrector; the standard cell problem in
 Abdulle--Arjmand--Paganoni uses periodic boundary conditions, so this is an
@@ -75,7 +107,7 @@ the corresponding `E^alpha_{chi,||.||}` notation.
 
 Plots are generated from completed CSV rows under `figures/R/`, `figures/T/`,
 and `figures/overview/`. The fixed-setting folders are `R/fixed_T/`,
-`R/fixed_default_T/`, and `T/fixed_R/`. A complete R-by-T grid also produces
+`R/fixed_default_T/`, `R/fixed_balanced_T/`, and `T/fixed_R/`. A complete R-by-T grid also produces
 colored sweeps and heatmaps. A default-time-only sweep produces R curves and
 an overview without inventing a rectangular grid. Filenames follow the MsFEM
 convention, for example

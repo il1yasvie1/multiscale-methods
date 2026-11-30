@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from contextlib import ExitStack
+import gc
 from typing import Callable, Literal
 
 import dolfinx
@@ -49,7 +50,8 @@ class MsFEM_Oversampling:
         self.b_H: PETSc.Vec | None = None
 
     def close(self) -> None:
-        """Release the coarse PETSc system, including before another offline solve."""
+        """Release the coarse system and retained per-cell reconstruction data."""
+        self.cell_basis_data.clear()
         if self.b_H is not None:
             self.b_H.destroy()
             self.b_H = None
@@ -106,19 +108,21 @@ class MsFEM_Oversampling:
         fine_dofs = np.concatenate([
             self.V_multiscale.dofmap.cell_dofs(int(cell)) for cell in fine_cells
         ]).astype(np.int32)
-        values = np.empty(
-            (fine_dofs.size, len(multiscale_basis) + len(correctors)),
-            dtype=dolfinx.default_scalar_type,
-        )
-        for j, psi in enumerate([*multiscale_basis, *correctors]):
-            psi_fine = fem.Function(self.V_multiscale)
-            psi_fine.interpolate(psi, patch_cells, fine_cells)
-            values[:, j] = psi_fine.x.array[fine_dofs]
+        basis_values = np.empty((fine_dofs.size, len(multiscale_basis)),
+                                dtype=dolfinx.default_scalar_type)
+        corrector_values = np.empty((fine_dofs.size, len(correctors)),
+                                    dtype=dolfinx.default_scalar_type)
+        psi_fine = fem.Function(self.V_multiscale)
+        for functions, values in ((multiscale_basis, basis_values),
+                                  (correctors, corrector_values)):
+            for j, psi in enumerate(functions):
+                psi_fine.interpolate(psi, patch_cells, fine_cells)
+                values[:, j] = psi_fine.x.array[fine_dofs]
 
         return CellBasisData(
             fine_dofs=fine_dofs,
-            basis_values=values[:, :len(multiscale_basis)].copy(),
-            corrector_values=values[:, len(multiscale_basis):].copy(),
+            basis_values=basis_values,
+            corrector_values=corrector_values,
         )
 
     def offline(
@@ -151,11 +155,12 @@ class MsFEM_Oversampling:
             corrector_parameters["num_time_steps"] = num_time_steps
 
         self.close()
-        self.cell_basis_data.clear()
         local_contributions = []
         local_error = None
         try:
-            for coarse_cell_index in range(self.comm.rank, self.num_coarse_cells, self.comm.size):
+            for patch_number, coarse_cell_index in enumerate(
+                range(self.comm.rank, self.num_coarse_cells, self.comm.size), 1
+            ):
                 patch_mesh, patch_to_fine_entity_map = oversampling(coarse_cell_index, delta, self.coarse_mesh, self.fine_mesh)
                 local_correctors = create_local_correctors(
                     patch_mesh,
@@ -196,8 +201,13 @@ class MsFEM_Oversampling:
                 )
                 del multiscale_basis, affine_basis, correctors, V_patch, local_correctors
                 del patch_mesh, patch_to_fine_entity_map
+                if patch_number % 32 == 0:
+                    # C++ mesh allocations do not count toward Python's GC threshold.
+                    # Bound any cyclic Python references to their MPI communicators.
+                    gc.collect()
         except Exception as error:
             local_error = f"rank {self.comm.rank}: {type(error).__name__}: {error}"
+        gc.collect()
 
         errors = self.comm.allgather(local_error)
         if any(errors):

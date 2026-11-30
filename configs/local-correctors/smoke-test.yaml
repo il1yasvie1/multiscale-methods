@@ -1,0 +1,34 @@
+# Small patches; physical times chosen only for the smoke test.
+experiment: local-correctors
+
+problem:
+  name: periodic
+  epsilon: 0.03125
+
+mesh:
+  N_H: [16]
+  N_h: [1024]
+
+delta:
+  spacing: linear
+  start: 0.0
+  stop: 1.0
+  num: 33
+
+corrector_kind: [elliptic, modified]
+
+final_time:
+  spacing: log
+  base: 2
+  start: -9
+  stop: -5
+  num: 33
+
+solver_parameters:
+  elliptic:
+    ksp_type: cg
+    pc_type: gamg
+  modified:
+    mass_lumped: true
+    mfn:
+      type: krylov

@@ -24,6 +24,10 @@ KIND_LABELS = {
     "parabolic": r"$\alpha=\mathrm{par}$",
     "modified": r"$\alpha=\mathrm{mod}$",
 }
+SETTING_SOURCES = {
+    "default": ("default", "grid_default", "default_balanced", "grid_default_balanced"),
+    "balanced": ("balanced", "grid_balanced", "default_balanced", "grid_default_balanced"),
+}
 # Matplotlib mathtext renders the canonical \lVert and \rVert as \|.
 Y_LABELS = {
     "l2": r"$E^\alpha_{\chi,\|\cdot\|_{L^2}}$",
@@ -42,7 +46,8 @@ def _facet(table) -> str:
 
 
 def _prepare_dirs(figures: Path) -> None:
-    directories = ("R", "R/fixed_T", "R/fixed_default_T", "R/best_T", "T", "T/fixed_R",
+    directories = ("R", "R/fixed_T", "R/fixed_default_T", "R/fixed_balanced_T",
+                   "R/best_T", "T", "T/fixed_R",
                    "overview")
     figures.mkdir(parents=True, exist_ok=True)
     for directory in directories:
@@ -50,14 +55,17 @@ def _prepare_dirs(figures: Path) -> None:
     # Remove figures produced by earlier versions of this experiment on redraw.
     for image in figures.rglob("*.png"):
         if image.name.startswith(("total_", "boundary_", "modeling_", "R_", "T_",
-                                  "fixed_T_", "fixed_R_", "fixed_default_T_", "overview_")):
+                                  "fixed_T_", "fixed_R_", "fixed_default_T_",
+                                  "fixed_balanced_T_", "overview_")):
             image.unlink()
 
 
 def _save(fig, path: Path) -> None:
-    fig.tight_layout()
-    fig.savefig(path, dpi=180, bbox_inches="tight", pad_inches=0.2)
-    plt.close(fig)
+    try:
+        fig.tight_layout()
+        fig.savefig(path, dpi=180, bbox_inches="tight", pad_inches=0.2)
+    finally:
+        plt.close(fig)
 
 
 def _format(ax, x: str, norm: str, title: str = "") -> None:
@@ -76,20 +84,28 @@ def _elliptic_R_axes(ax, table, norm: str) -> bool:
     return True
 
 
-def _default_axes(ax, table, norm: str) -> bool:
+def _setting_axes(ax, table, norm: str, setting: str) -> bool:
     plotted = False
     for kind in KINDS:
-        source = ["none"] if kind == "elliptic" else ["default", "grid_default"]
+        source = ["none"] if kind == "elliptic" else SETTING_SOURCES[setting]
         rows = table.loc[(table.corrector_kind == kind) &
                          table.time_source.isin(source)].sort_values("R")
         if len(rows) < 2:
             continue
         ax.semilogy(rows.R, rows[f"total_{norm}"], label=KIND_LABELS[kind], **STYLES[kind])
         plotted = True
-    _format(ax, "R", norm, r"$T=T_{\mathrm{default}}(R)$")
+    _format(ax, "R", norm, rf"$T=T_{{\mathrm{{{setting}}}}}(R)$")
     if plotted:
         ax.legend(fontsize=9)
     return plotted
+
+
+def _default_axes(ax, table, norm: str) -> bool:
+    return _setting_axes(ax, table, norm, "default")
+
+
+def _balanced_axes(ax, table, norm: str) -> bool:
+    return _setting_axes(ax, table, norm, "balanced")
 
 
 def _fixed_T_axes(ax, table, grid, T: float, norm: str) -> bool:
@@ -136,7 +152,11 @@ def _single_and_overview(table, grid, figures: Path) -> int:
     if table.corrector_kind.eq("elliptic").all():
         families = [("R", None, _elliptic_R_axes, figures / "R")]
     else:
-        families = [("fixed_default_T", None, _default_axes, figures / "R/fixed_default_T")]
+        families = []
+        for setting, draw in (("default", _default_axes), ("balanced", _balanced_axes)):
+            if table.time_source.isin(SETTING_SOURCES[setting]).any():
+                family = f"fixed_{setting}_T"
+                families.append((family, None, draw, figures / f"R/{family}"))
     families += [("fixed_T", T, _fixed_T_axes, figures / "R/fixed_T") for T in times]
     families += [("fixed_R", R, _fixed_R_axes, figures / "T/fixed_R") for R in radii]
     for family, value, draw, directory in families:
@@ -153,8 +173,9 @@ def _single_and_overview(table, grid, figures: Path) -> int:
                 plt.close(fig)
         if len(panels) < 2:
             continue
-        upscaling_rows = _upscaling_rows(table)
-        upscaling_panel = (family in ("R", "fixed_default_T")
+        setting = "balanced" if family == "fixed_balanced_T" else "default"
+        upscaling_rows = _upscaling_rows(table, setting)
+        upscaling_panel = (family in ("R", "fixed_default_T", "fixed_balanced_T")
                            and any((upscaling_rows.corrector_kind == kind).sum() >= 2
                                    for kind in KINDS))
         panel_count = len(panels) + int(upscaling_panel)
@@ -163,7 +184,7 @@ def _single_and_overview(table, grid, figures: Path) -> int:
             args = (table, norm) if value is None else (table, grid, value, norm)
             draw(ax, *args)
         if upscaling_panel:
-            _upscaling_axes(np.atleast_1d(axes)[-1], table)
+            _upscaling_axes(np.atleast_1d(axes)[-1], table, rows=upscaling_rows)
         _save(fig, figures / "overview" / f"overview_{family}_{facet}{suffix}.png")
         count += 1
     return count
@@ -353,8 +374,10 @@ def _grayscale_heatmap(grid, figures: Path, norm: str) -> int:
                  label=r"$\log_{10}$" + Y_LABELS[norm])
     path = (figures / "overview" /
             f"overview_corrector_{norm}_error_{_facet(grid)}_grayscale.png")
-    fig.savefig(path, dpi=180, bbox_inches="tight", pad_inches=0.2)
-    plt.close(fig)
+    try:
+        fig.savefig(path, dpi=180, bbox_inches="tight", pad_inches=0.2)
+    finally:
+        plt.close(fig)
     return 1
 
 
@@ -412,21 +435,22 @@ def _relative_heatmap(table, grid, figures: Path, norm: str) -> int:
     colorbar.set_label(r"$\log_{10}(E^\alpha_\chi/E^{\mathrm{ell}}_\chi)$")
     path = (figures / "overview" /
             f"overview_corrector_{norm}_error_{_facet(grid)}_relative_grayscale.png")
-    fig.savefig(path, dpi=180, bbox_inches="tight", pad_inches=0.2)
-    plt.close(fig)
+    try:
+        fig.savefig(path, dpi=180, bbox_inches="tight", pad_inches=0.2)
+    finally:
+        plt.close(fig)
     return 1
 
 
-def _upscaling_rows(table):
+def _upscaling_rows(table, setting: str = "default"):
     if not {"a0_error_frobenius", "upscaling_domain"} <= set(table.columns):
         return table.iloc[:0]
     valid = (table.upscaling_domain.eq("K_L")
              & table.a0_error_frobenius.gt(0)
              & np.isfinite(table.a0_error_frobenius))
-    # A time sweep can have multiple values at each R; this R plot uses
-    # the default T(R) for timed correctors.
+    # A time sweep can have multiple values at each R; select one T(R).
     selected = table.corrector_kind.eq("elliptic") | table.time_source.isin(
-        ["default", "grid_default"]
+        SETTING_SOURCES[setting]
     )
     return table.loc[valid & selected].sort_values("R")
 
@@ -456,12 +480,21 @@ def _upscaling_axes(ax, table, *, rows=None) -> bool:
 
 
 def _upscaling_plot(table, figures: Path) -> int:
-    fig, ax = plt.subplots(figsize=(7, 4.4))
-    if not _upscaling_axes(ax, table):
-        plt.close(fig)
-        return 0
-    _save(fig, figures / "R" / f"R_upscaling_error_{_facet(table)}.png")
-    return 1
+    count = 0
+    settings = ("default",) if table.corrector_kind.eq("elliptic").all() else (
+        setting for setting in SETTING_SOURCES
+        if table.time_source.isin(SETTING_SOURCES[setting]).any()
+    )
+    for setting in settings:
+        rows = _upscaling_rows(table, setting)
+        fig, ax = plt.subplots(figsize=(7, 4.4))
+        if not _upscaling_axes(ax, table, rows=rows):
+            plt.close(fig)
+            continue
+        suffix = "" if setting == "default" else f"_{setting}"
+        _save(fig, figures / "R" / f"R{suffix}_upscaling_error_{_facet(table)}.png")
+        count += 1
+    return count
 
 
 def make_plots(csv_path: Path) -> int:
@@ -487,7 +520,8 @@ def make_plots(csv_path: Path) -> int:
         return 0
     figures = csv_path.parent / "figures"
     _prepare_dirs(figures)
-    grid = table.loc[table.time_source.isin(["grid", "grid_default"])].copy()
+    grid_sources = ("grid", "grid_default", "grid_balanced", "grid_default_balanced")
+    grid = table.loc[table.time_source.isin(grid_sources)].copy()
     count = _single_and_overview(table, grid, figures)
     count += _best_T_overview(table, grid, figures)
     count += _upscaling_plot(table, figures)

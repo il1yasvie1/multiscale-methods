@@ -1,11 +1,11 @@
 """Corrector and effective-tensor errors on the exact inner square."""
 
-import math
-
 from dolfinx import fem, mesh
 from mpi4py import MPI
 import numpy as np
 import ufl
+
+from multiscale.fem_utils import error_norms
 
 
 def inner_measure(domain, L: float):
@@ -43,15 +43,5 @@ def upscaling_error(correctors, coefficient, dx_inner,
 def compare(correctors, references, dx) -> dict[str, float]:
     if len(correctors) != 2 or len(references) != 2:
         raise ValueError("Expected both corrector directions")
-    domain = dx.ufl_domain().ufl_cargo()
-    l2_form = 0
-    semi_form = 0
-    for computed, reference in zip(correctors, references):
-        difference = reference - computed
-        l2_form += ufl.inner(difference, difference) * dx
-        semi_form += ufl.inner(ufl.grad(difference), ufl.grad(difference)) * dx
-    l2_sq = domain.comm.allreduce(float(np.real(fem.assemble_scalar(fem.form(l2_form)))), op=MPI.SUM)
-    semi_sq = domain.comm.allreduce(float(np.real(fem.assemble_scalar(fem.form(semi_form)))), op=MPI.SUM)
-    l2 = math.sqrt(max(0.0, l2_sq))
-    semi = math.sqrt(max(0.0, semi_sq))
-    return {"l2": l2, "h1_semi": semi, "h1": math.hypot(l2, semi)}
+    return error_norms((reference - computed for computed, reference in
+                        zip(correctors, references)), dx)

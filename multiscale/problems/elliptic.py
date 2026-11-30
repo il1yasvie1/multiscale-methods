@@ -1,11 +1,13 @@
 from abc import ABC, abstractmethod
+from contextlib import ExitStack
 import math
 import numpy as np
 from scipy.ndimage import gaussian_filter
 from dolfinx.mesh import Mesh 
 from dolfinx import fem
-from dolfinx.fem.petsc import LinearProblem
+from dolfinx.fem import petsc as fem_petsc
 import dolfinx
+from petsc4py import PETSc
 
 import ufl
 
@@ -27,14 +29,27 @@ class EllipticProblemData(ABC):
         a = ufl.inner(self.coefficient(domain) * ufl.grad(u), ufl.grad(v)) * dx
         L = self.source(domain) * v * dx
         bc = fem.dirichletbc(dolfinx.default_scalar_type(0), boundary_dofs(V), V)
-        problem = LinearProblem(
-            a, L, bcs=[bc], petsc_options_prefix="elliptic_problem_",
-            petsc_options={"ksp_type": "preonly", "pc_type": "lu"},
-        )
-        try:
-            return problem.solve()
-        finally:
-            del problem
+        with ExitStack() as resources:
+            matrix = fem_petsc.assemble_matrix(fem.form(a), bcs=[bc])
+            resources.callback(matrix.destroy)
+            matrix.assemble()
+            rhs = fem_petsc.assemble_vector(fem.form(L))
+            resources.callback(rhs.destroy)
+            rhs.ghostUpdate(addv=PETSc.InsertMode.ADD_VALUES,
+                            mode=PETSc.ScatterMode.REVERSE)
+            fem_petsc.set_bc(rhs, [bc])
+            solver = PETSc.KSP().create(matrix.comm)
+            resources.callback(solver.destroy)
+            solver.setOperators(matrix)
+            solver.setOptionsPrefix("elliptic_problem_")
+            solver.setType(PETSc.KSP.Type.PREONLY)
+            solver.getPC().setType(PETSc.PC.Type.LU)
+            solver.setFromOptions()
+            solver.setErrorIfNotConverged(True)
+            solution = fem.Function(V)
+            solver.solve(rhs, solution.x.petsc_vec)
+            solution.x.scatter_forward()
+            return solution
 
 
 class ConstantCoefficientProblem(EllipticProblemData):

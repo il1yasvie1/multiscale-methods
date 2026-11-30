@@ -24,8 +24,10 @@ def facet_id(values) -> str:
 
 
 def save_figure(fig, path: Path) -> None:
-    fig.savefig(path, dpi=160, bbox_inches="tight", pad_inches=0.25)
-    plt.close(fig)
+    try:
+        fig.savefig(path, dpi=160, bbox_inches="tight", pad_inches=0.25)
+    finally:
+        plt.close(fig)
 
 
 def save_sweep_figure(fig, figures: Path, sweep: str, metric: str,
