@@ -6,9 +6,9 @@ problem:
   epsilon: 1.0
 
 R:
-  start: 0.1
-  stop: 2.0
-  num: 20
+  start: 0.25
+  stop: 15.0
+  num: 60
 
 delta: 0.25
 
@@ -19,7 +19,7 @@ T:
   default_setting: true
   start: 1
   stop: 20
-  num: 10
+  num: 20
 
 corrector_kind: [elliptic, parabolic, modified]
 
