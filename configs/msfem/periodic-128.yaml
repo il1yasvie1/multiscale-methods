@@ -1,5 +1,4 @@
 experiment: msfem
-method: msfem
 
 problem:
   name: periodic

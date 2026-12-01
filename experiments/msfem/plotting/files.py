@@ -5,8 +5,8 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 
 
-SUBDIRECTORIES = ("H", "H/fixed_delta", "delta", "delta/fixed_H", "time")
-GENERATED_PREFIXES = ("H_", "delta_", "time_", "h_", "overview_", "fixed_H_", "fixed_delta_")
+SUBDIRECTORIES = ("H", "H/fixed_delta", "delta", "delta/fixed_H", "time", "sampled-best")
+GENERATED_PREFIXES = ("H_", "delta_", "time_", "h_", "overview_", "fixed_H_", "fixed_delta_", "sampled_")
 
 
 def prepare_figure_dirs(figures: Path) -> None:

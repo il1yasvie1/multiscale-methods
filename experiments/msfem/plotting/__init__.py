@@ -11,12 +11,13 @@ from .notation import METRICS
 from .files import prepare_figure_dirs
 from .spatial import _colored_sweep, _fixed_parameter_sweep, _overview_sweep
 from .time import _time_sweep
+from .sampled import make_sampled_plots
 
 
 def make_plots(csv_path: Path, *, config: dict | None = None) -> int:
     table = pd.read_csv(csv_path, dtype={"run_id": str})
     # Missing diagnostics stay missing; columns outside METRICS are not plotted.
-    table = table.reindex(columns=list(dict.fromkeys([*table.columns, *METRICS])))
+    table = table.reindex(columns=list(dict.fromkeys([*table.columns, "time_selection", *METRICS])))
     table = table.loc[table.status == "completed"]
     compare_all = False
     if config is not None:
@@ -30,13 +31,18 @@ def make_plots(csv_path: Path, *, config: dict | None = None) -> int:
     prepare_figure_dirs(figures)
     if table.empty:
         return 0
-    count = (_colored_sweep(table, "H", figures, compare_all=compare_all)
-             + _colored_sweep(table, "delta", figures, compare_all=compare_all)
-             + _fixed_parameter_sweep(table, "delta", figures, compare_all=compare_all)
-             + _fixed_parameter_sweep(table, "H", figures, compare_all=compare_all)
-             + _time_sweep(table, figures, compare_all=compare_all)
-             + _overview_sweep(table, "H", figures, compare_all=compare_all)
-             + _overview_sweep(table, "delta", figures, compare_all=compare_all))
+    sampled_count = make_sampled_plots(table, figures)
+    fixed = table.loc[~table.time_selection.eq("sampled-best")]
+    if sampled_count and not fixed.corrector_kind.isin(("modified", "parabolic")).any():
+        fixed = fixed.iloc[0:0]
+    count = (sampled_count
+             + _colored_sweep(fixed, "H", figures, compare_all=compare_all)
+             + _colored_sweep(fixed, "delta", figures, compare_all=compare_all)
+             + _fixed_parameter_sweep(fixed, "delta", figures, compare_all=compare_all)
+             + _fixed_parameter_sweep(fixed, "H", figures, compare_all=compare_all)
+             + _time_sweep(fixed, figures, compare_all=compare_all)
+             + _overview_sweep(fixed, "H", figures, compare_all=compare_all)
+             + _overview_sweep(fixed, "delta", figures, compare_all=compare_all))
     if compare_all and count == 0:
         print("No three-mode sweep has enough completed points at common settings.")
     return count

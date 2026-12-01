@@ -22,7 +22,7 @@ COLUMNS = (
     "experiment_name", "run_id", "status", "method", "problem", "epsilon",
     "random_model", "micro_size", "seed", "correlation_length", "log_std", "low", "high",
     "N_H", "N_h", "H", "h", "delta", "assembly_type", "corrector_kind",
-    "final_time", "num_time_steps", "time_step", *COUNT_COLUMNS,
+    "final_time", "time_selection", "num_time_steps", "time_step", *COUNT_COLUMNS,
     *ERROR_COLUMNS, *JUMP_COLUMNS,
     "setup_seconds", "offline_seconds",
     "online_seconds", "coarse_fem_solve_seconds", "fine_fem_solve_seconds",

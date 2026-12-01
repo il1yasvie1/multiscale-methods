@@ -7,6 +7,7 @@ from math import isfinite
 from pathlib import Path
 import re
 
+import numpy as np
 import yaml
 
 from experiments.solver_config import (
@@ -29,8 +30,8 @@ def load_config(path: str | Path) -> dict:
     config["experiment_name"] = name
     if config.get("experiment") != "msfem":
         raise ValueError("experiment must be 'msfem' for experiments/msfem")
-    if config.get("method") != "msfem":
-        raise ValueError("Only method: msfem is currently supported")
+    if config.get("method", "msfem") != "msfem":
+        raise ValueError("Only the msfem method is currently supported")
     problem = config.get("problem")
     if not isinstance(problem, dict) or problem.get("name") not in (
         "constant", "nonconstant", "periodic", "random"
@@ -46,7 +47,7 @@ def load_config(path: str | Path) -> dict:
 def validate_snapshot(previous: dict, current: dict) -> None:
     """Keep one experiment directory tied to one method and problem family."""
     if (previous.get("experiment", "msfem") != current["experiment"] or
-            previous.get("method") != current["method"] or
+            previous.get("method", "msfem") != current.get("method", "msfem") or
             previous.get("problem", {}).get("name") != current["problem"]["name"]):
         raise ValueError(
             "An existing experiment directory uses a different method or problem; "
@@ -64,6 +65,32 @@ def _choices(value, label: str) -> list:
     if not values or any(item is None for item in values):
         raise ValueError(f"{label} must be a nonempty value or list")
     return values
+
+
+def delta_values(config: dict) -> list[float]:
+    """Accept explicit ratios or the linear grid used by local-correctors."""
+    spec = config["delta"]
+    if isinstance(spec, dict):
+        if spec.get("spacing", "linear") != "linear" or set(spec) - {"spacing", "start", "stop", "num"}:
+            raise ValueError("delta grid needs linear spacing, start, stop, and num")
+        start, stop, num = spec.get("start"), spec.get("stop"), spec.get("num")
+        if (type(start) not in (int, float) or type(stop) not in (int, float)
+                or not isfinite(start) or not isfinite(stop) or start < 0
+                or stop < start or type(num) is not int or num < 1
+                or (num == 1 and start != stop) or (num > 1 and start == stop)):
+            raise ValueError("Invalid delta linear grid")
+        values = np.linspace(start, stop, num).tolist()
+    else:
+        values = _choices(spec, "delta")
+    if any(type(value) not in (int, float) or not isfinite(value) or value < 0
+           for value in values) or len(set(values)) != len(values):
+        raise ValueError("delta must contain distinct finite nonnegative ratios")
+    return [float(value) for value in values]
+
+
+def recommended_time(epsilon: float, H: float, delta: float) -> float:
+    """Empirical periodic recommendation; the H extension remains to be tested."""
+    return 3 * epsilon**2 + 6.70 * epsilon * delta * H
 
 
 def expand_runs(config: dict):
@@ -106,19 +133,26 @@ def expand_runs(config: dict):
             "final_time and num_time_steps"
         )
     modified_settings = config.get("modified_settings", [])
-    if not isinstance(modified_settings, list) or any(
-        not isinstance(setting, dict) or setting.keys() != {"final_time"}
-        or type(setting["final_time"]) not in (int, float)
-        or not isfinite(setting["final_time"]) or setting["final_time"] <= 0
-        for setting in modified_settings
-    ):
-        raise ValueError("modified_settings must be a list of mappings with positive final_time")
+    if not isinstance(modified_settings, list):
+        raise ValueError("modified_settings must be a list")
+    for setting in modified_settings:
+        if not isinstance(setting, dict):
+            raise ValueError("modified_settings entries must be mappings")
+        if setting.keys() == {"final_time"}:
+            T = setting["final_time"]
+            if type(T) not in (int, float) or not isfinite(T) or T <= 0:
+                raise ValueError("modified final_time must be finite and positive")
+        elif setting.keys() == {"sampled-best"} and type(setting["sampled-best"]) is bool and setting["sampled-best"]:
+            if problem["name"] != "periodic":
+                raise ValueError("sampled-best is supported only for periodic problems")
+        else:
+            raise ValueError("modified_settings needs final_time or sampled-best: true")
     settings_by_kind = {"elliptic": [None], "parabolic": settings, "modified": modified_settings}
     for epsilon, N_H, N_h, delta, assembly, kind in product(
         epsilons,
         _choices(mesh["N_H"], "mesh.N_H"),
         _choices(mesh["N_h"], "mesh.N_h"),
-        _choices(config["delta"], "delta"),
+        delta_values(config),
         _choices(config.get("assembly_type", "petrov_galerkin"), "assembly_type"),
         _choices(config.get("corrector_kind", "elliptic"), "corrector_kind"),
     ):
@@ -145,7 +179,9 @@ def expand_runs(config: dict):
                 if not isfinite(float(T)) or float(T) <= 0 or type(Nt) is not int or Nt <= 0:
                     raise ValueError("final_time and num_time_steps must be positive")
             elif kind == "modified":
-                T, Nt = float(setting["final_time"]), None
+                T = (recommended_time(float(epsilon), 1 / N_H, delta)
+                     if "sampled-best" in setting else float(setting["final_time"]))
+                Nt = None
             else:
                 T = Nt = None
             params = dict(
@@ -156,6 +192,8 @@ def expand_runs(config: dict):
                 corrector_kind=kind, final_time=T, num_time_steps=Nt,
                 time_step=None if Nt is None else T / Nt,
             )
+            if kind == "modified" and "sampled-best" in setting:
+                params["time_selection"] = "sampled-best"
             params.update(random_settings)
             encoded = json.dumps(params, sort_keys=True, separators=(",", ":"))
             params["run_id"] = sha256(encoded.encode()).hexdigest()[:12]

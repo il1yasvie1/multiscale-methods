@@ -67,9 +67,8 @@ Current batch runs replicate the mesh on each MPI rank. Ranks solve different
 coarse-cell patches, and rank 0 assembles and solves the coarse system. This
 parallel approach still needs redesign before general 1D, 2D, or 3D support.
 
-Every experiment YAML requires `experiment: msfem` or
-`experiment: correctors` to select its runner. MsFEM YAML also retains
-`method: msfem` for its numerical method setting. The YAML filename (without
+Every experiment YAML requires `experiment: msfem`, `experiment: correctors`,
+or `experiment: local-correctors` to select its runner. The YAML filename (without
 `.yaml`) supplies `experiment_name`, which becomes the result directory name
 under `results/<experiment>/`.
 
@@ -77,6 +76,18 @@ under `results/<experiment>/`.
 separate `initial` and `step` KSP option mappings; modified correctors use
 `mass` and `mfn` mappings. See the
 [corrector experiment configuration](experiments/correctors/README.md#solver-diagnostics).
+
+The periodic recommended-time MsFEM experiment is configured in
+`configs/msfem/periodic-best-T.yaml`. Its `delta` grid uses the same linear
+`start`/`stop`/`num` convention as local-correctors, and it explicitly selects
+`corrector_kind: [elliptic, modified]`. The `sampled-best: true` setting uses
+the empirical rule $T_{\mathrm{rec}}=3\varepsilon^2+6.70\varepsilon\delta H$,
+which equals $\varepsilon^2(3+13.40\delta)$ for the measured case
+$H=2\varepsilon$. It does not look up a row in `best_T.csv`. The extension to
+other $H/\varepsilon$ values and the MsFEM error reduction must be checked
+numerically. Modified correctors use `mass_lumped: true` in this configuration.
+Paired error, ratio, jump, and selected-time figures are saved in
+`results/msfem/periodic-best-T/figures/sampled-best/` after the run.
 
 ```sh
 # Run experiments

@@ -1,0 +1,28 @@
+experiment: msfem
+
+problem:
+  name: periodic
+  epsilon: [0.03125]
+
+mesh:
+  N_H: [16]
+  N_h: [128]
+
+delta:
+  spacing: linear
+  start: 0.0
+  stop: 1.5
+  num: 25
+corrector_kind: [elliptic, modified]
+
+modified_settings:
+  - {sampled-best: true}
+
+solver_parameters:
+  elliptic:
+    ksp_type: cg
+    pc_type: gamg
+  modified:
+    mass_lumped: true
+    mfn:
+      type: krylov

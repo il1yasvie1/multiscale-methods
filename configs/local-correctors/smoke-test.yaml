@@ -7,13 +7,13 @@ problem:
 
 mesh:
   N_H: [16]
-  N_h: [1024]
+  N_h: [4096]
 
 delta:
   spacing: linear
   start: 0.0
   stop: 1.0
-  num: 33
+  num: 3
 
 corrector_kind: [elliptic, modified]
 
@@ -22,7 +22,7 @@ final_time:
   base: 2
   start: -9
   stop: -5
-  num: 33
+  num: 3
 
 solver_parameters:
   elliptic:
